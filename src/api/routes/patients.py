@@ -18,6 +18,7 @@ router = APIRouter(tags=["Patients"])
 @router.get("/eda", response_model=EDASummaryResponse, summary="Dataset exploratory data analysis summary")
 def read_eda_summary(df: Annotated[pd.DataFrame, Depends(get_dataframe)]) -> EDASummaryResponse:
     """Return dataset-level counts, diagnosis distribution, and missing value counts."""
+    # Computed directly in Python from the lifespan-loaded DataFrame (no LLM call).
     return EDASummaryResponse(**get_eda_summary(df))
 
 
@@ -33,6 +34,7 @@ def list_patients(
     min_age: Annotated[int | None, Query(ge=0)] = None,
 ) -> PatientListResponse:
     """Search patient records using pure-Python clinical filtering tools."""
+    # FastAPI Query constraints above enforce valid clinical bounds before filtering.
     records = search_patients_by_diagnosis(
         df,
         diagnosis=diagnosis,
@@ -46,7 +48,8 @@ def list_patients(
     return PatientListResponse(patients=[PatientRecord(**record) for record in records])
 
 
-# Registered before /patients/{patient_id} so "missed" is not parsed as a patient_id.
+# FastAPI matches routes in registration order: register /patients/missed before
+# /patients/{patient_id} so "missed" is not captured as a patient_id path parameter.
 @router.get(
     "/patients/missed",
     response_model=PatientListResponse,
@@ -79,6 +82,7 @@ def read_patient(
     df: Annotated[pd.DataFrame, Depends(get_dataframe)],
 ) -> PatientRecord:
     """Return a single normalized patient record or 404 when not found."""
+    # get_patient_record signals missing IDs via an "error" key rather than raising.
     record = get_patient_record(df, patient_id)
     if "error" in record:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=record["error"])

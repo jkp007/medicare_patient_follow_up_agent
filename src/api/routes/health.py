@@ -16,9 +16,11 @@ def health_check(
     df: Annotated[pd.DataFrame, Depends(get_dataframe)],
 ) -> HealthResponse:
     """Return service readiness metadata without exposing sensitive configuration."""
+    # Depending on get_dataframe ensures /health returns 503 if dataset startup failed.
     return HealthResponse(
         status="ok",
         patient_count=int(len(df)),
         model=settings.gemini_model,
+        # Report readiness as a boolean so the raw API key is never exposed.
         api_key_configured=settings.is_api_key_configured,
     )

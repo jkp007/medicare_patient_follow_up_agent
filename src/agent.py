@@ -33,8 +33,11 @@ def _run_tool_call(fc, tool_registry: dict) -> types.Part:
         try:
             result = fn(**(fc.args or {}))
         except Exception as exc:
+            # Surface tool errors back to the model as data so it can recover instead of crashing the run.
             result = {"error": f"Tool '{fc.name}' failed: {exc}"}
+    # Gemini's function_response expects a dict payload; wrap list/scalar outputs under "result".
     payload = result if isinstance(result, dict) else {"result": result}
+    # Forward fc.id when present so Gemini can correlate responses across parallel tool calls.
     return types.Part.from_function_response(name=fc.name, response=payload, id=getattr(fc, "id", None))
 
 
@@ -48,6 +51,7 @@ def run_agent_with_metadata(
 ) -> dict:
     """Run an autonomous Gemini tool-calling loop and return response text plus execution metadata."""
     resolved_model = model or os.getenv("GEMINI_MODEL") or "gemini-3.8-flash"
+    # Normalize single Tool or sequence of Tools into the list format expected by GenerateContentConfig.
     tools = list(tools_schema) if isinstance(tools_schema, (list, tuple)) else ([tools_schema] if tools_schema else None)
     config = types.GenerateContentConfig(tools=tools, system_instruction=SYSTEM_PROMPT)
     contents = [types.Content(role="user", parts=[types.Part.from_text(text=user_prompt)])]
@@ -57,8 +61,10 @@ def run_agent_with_metadata(
     for _ in range(max_steps):
         steps_taken += 1
         response = client.models.generate_content(model=resolved_model, contents=list(contents), config=config)
+        # Append the model's turn (including any function_call parts) to keep multi-turn tool history valid.
         if getattr(response, "candidates", None) and response.candidates[0].content:
             contents.append(response.candidates[0].content)
+        # No function calls means the model produced its final answer.
         if not response.function_calls:
             return {
                 "response": response.text or "",
@@ -66,10 +72,12 @@ def run_agent_with_metadata(
                 "steps_taken": steps_taken,
                 "tools_called": tools_called,
             }
+        # Execute every requested tool call and feed all function_response parts back as the next user turn.
         tools_called.extend(fc.name for fc in response.function_calls)
         tool_parts = [_run_tool_call(fc, tool_registry) for fc in response.function_calls]
         contents.append(types.Content(role="user", parts=tool_parts))
 
+    # Return a clear fallback if the model kept requesting tools past max_steps.
     return {
         "response": f"Agent stopped after reaching max_steps ({max_steps}) without a final response.",
         "model_used": resolved_model,

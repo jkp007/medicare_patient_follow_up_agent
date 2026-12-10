@@ -2,6 +2,7 @@ from typing import Annotated, Self
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
+# Strips surrounding whitespace before checking length so blank/whitespace-only strings are rejected.
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
@@ -14,6 +15,7 @@ class _AgentRequestBase(BaseModel):
     @field_validator("max_steps", mode="before")
     @classmethod
     def _reject_bool_steps(cls, value: object) -> object:
+        # Guard against Python's bool-is-int inheritance silently accepting True/False as 1/0.
         if isinstance(value, bool):
             raise ValueError("max_steps must be an integer")
         return value
@@ -68,6 +70,7 @@ class PatientListResponse(BaseModel):
 
     @model_validator(mode="after")
     def _populate_count(self) -> Self:
+        # Auto-compute count when omitted, while honoring an explicit caller-supplied count.
         if "count" not in self.model_fields_set:
             self.count = len(self.patients)
         return self

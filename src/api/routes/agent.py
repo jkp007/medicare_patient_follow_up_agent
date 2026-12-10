@@ -25,6 +25,7 @@ from src.schemas import (
 )
 from src.tools import TOOLS_SCHEMA, get_patient_record
 
+# Shared OpenAPI error responses: 503 when Gemini/state is unready, 502 on upstream LLM failure.
 router = APIRouter(
     prefix="/agent",
     tags=["Agent"],
@@ -39,10 +40,13 @@ def _resolve_max_steps(
     payload: PatientAnalysisRequest | MissedAppointmentsRequest | AgentQueryRequest,
     settings: Settings,
 ) -> int:
+    # Use model_fields_set so only an explicitly provided max_steps overrides settings.max_agent_steps
+    # (otherwise the schema's default value would mask the server-configured setting).
     return payload.max_steps if "max_steps" in payload.model_fields_set else settings.max_agent_steps
 
 
 def _sanitize_error_detail(exc: Exception, settings: Settings) -> str:
+    # Upstream SDK exceptions may embed the API key in URLs or headers; redact before returning 502.
     message = str(exc).strip() or "Upstream LLM service error."
     secret = settings.gemini_api_key.strip()
     if secret and secret in message:
@@ -60,6 +64,7 @@ def _execute_agent(
     max_steps: int,
     patient_id: str | None = None,
 ) -> AgentResponse:
+    # Request-level model overrides the default configured model when provided.
     model_name = requested_model or settings.gemini_model
     try:
         result = run_agent_with_metadata(
@@ -71,6 +76,7 @@ def _execute_agent(
             max_steps=max_steps,
         )
     except Exception as exc:
+        # Translate any upstream SDK/network failure into a sanitized 502 Bad Gateway.
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=_sanitize_error_detail(exc, settings),
@@ -99,9 +105,11 @@ def analyze_patient(
     client: Annotated[object, Depends(get_genai_client)],
 ) -> AgentResponse:
     """Run Task 4 clinical risk analysis and follow-up planning for a single patient."""
+    # Validate the patient exists locally before invoking the LLM so unknown IDs fail fast with 404.
     record = get_patient_record(df, payload.patient_id)
     if "error" in record:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=record["error"])
+    # Use the normalized canonical patient_id in both the prompt and the API response.
     canonical_id = record["patient_id"]
     return _execute_agent(
         prompt=build_single_patient_prompt(canonical_id),
@@ -126,6 +134,7 @@ def analyze_missed_appointments(
     payload: MissedAppointmentsRequest | None = None,
 ) -> AgentResponse:
     """Run Task 5 prioritization across all patients who missed their last appointment."""
+    # Allow callers to POST with an empty body while still supporting optional model/max_steps.
     request_data = payload or MissedAppointmentsRequest()
     return _execute_agent(
         prompt=MISSED_APPOINTMENTS_PROMPT,
